@@ -1,0 +1,9 @@
+# Floor versions chosen for Blackwell sm_120 support and KeOps JIT compat.
+torch>=2.7
+pykeops>=2.2
+pytorch-minimize>=0.0.2
+numpy>=1.24
+scipy>=1.11
+matplotlib>=3.7
+ase>=3.23
+pytest>=8.0
