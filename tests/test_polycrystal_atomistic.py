@@ -41,3 +41,27 @@ def test_shoemake_uniform_so3_distribution_haar():
     mean = Rs.mean(axis=0)
     # Each entry is the Haar average of a rotation-matrix entry, which is 0.
     assert np.all(np.abs(mean) < 0.1), f"mean rotation has |entries| > 0.1: {mean}"
+
+
+def test_pbc_pair_cull_removes_only_cross_grain_overlaps():
+    """Two atoms at distance 0.5 in a box of edge 10:
+        - same grain  → keep both
+        - diff grain  → drop one
+    Also verifies PBC: atoms at 0.1 and 9.9 with cutoff 0.5 are within MIC."""
+    from PyAPD.polycrystal_atomistic import pbc_pair_cull
+
+    L = 10.0
+    pos = np.array([
+        [1.0, 1.0, 1.0],   # 0
+        [1.4, 1.0, 1.0],   # 1  (0.4 from 0, same grain → keep)
+        [3.0, 1.0, 1.0],   # 2  (1.6 from 1, far  → keep)
+        [3.4, 1.0, 1.0],   # 3  (0.4 from 2, diff grain → cull)
+        [0.1, 5.0, 5.0],   # 4  (close to 5 across PBC seam, diff grain → cull)
+        [9.9, 5.0, 5.0],   # 5
+    ])
+    gids = np.array([0, 0, 0, 1, 0, 1])
+    kept_pos, kept_gids = pbc_pair_cull(pos, gids, cutoff=0.5, box=L)
+    assert len(kept_pos) == 4, f"expected 4 kept atoms, got {len(kept_pos)}: {kept_gids}"
+    # The first three atoms (same-grain pair) must still be present.
+    for idx in [0, 1, 2]:
+        assert np.any(np.all(np.isclose(kept_pos, pos[idx]), axis=1))
