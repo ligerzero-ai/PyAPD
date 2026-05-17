@@ -20,7 +20,10 @@ except ImportError:
 def _weighted_optimality_minimize_bfgs_core(
         fun, x0, lr=1., low_mem=False, history_size=100, inv_hess=True,
         max_iter=None, line_search='strong-wolfe', gtol=None, xtol=1e-9,
-        normp=float('inf'), callback=None, disp=0, return_all=False):
+        normp=float('inf'), callback=None, disp=0, return_all=False,
+        **_unused):
+    # **_unused absorbs new torchmin kwargs (e.g. gtd_tol added in 0.1.0)
+    # that this weighted-optimality override doesn't need.
     """Minimize a multivariate function with BFGS or L-BFGS.
 
     We choose from BFGS/L-BFGS with the `low_mem` argument.

@@ -29,6 +29,7 @@ class apd_system:
                  error_tolerance = 0.01,
                  pixel_size_prefactor = 2, # consider increasing or having a seperate prefactor for plotting apds
                  seed = -1,
+                 periodic = False,
                  ):
         """
         TODO: add description of the init.
@@ -50,6 +51,14 @@ class apd_system:
         self.pixel_size_prefactor = pixel_size_prefactor
         
         self.set_domain(domain)
+
+        self.periodic = bool(periodic)
+        # Edge-length per dimension, broadcast-ready as a LazyTensor over (1, 1, D).
+        # Kept on the same device/dtype as the domain so KeOps arithmetic stays homogeneous.
+        from pykeops.torch import LazyTensor as _LazyTensor
+        edge = (self.domain[:, 1] - self.domain[:, 0]).to(device=self.device, dtype=self.dt)
+        self._L_tensor = edge                              # shape (D,), plain torch
+        self._L = _LazyTensor(edge.view(1, 1, self.D))     # broadcast over (N, M, D)
 
         self.set_X(X)
         
@@ -147,10 +156,26 @@ class apd_system:
         if pixel_params is None:
             M = (self.box_size/(self.error_tolerance*torch.min(self.target_masses)))**(1/self.D)
             M = int(self.pixel_size_prefactor*int(M.item()))
-            pixel_params = (M,)*self.D    
+            pixel_params = (M,)*self.D
         self.pixel_params = pixel_params
         if verbose:
             print("M = ",pixel_params)
+
+    def _displacement(self, y, x):
+        """Return y - x as a KeOps LazyTensor, wrapped to the minimum image
+        across the periodic box when self.periodic is True.
+
+        Uses the KeOps-compatible expression  dy - L * round(dy/L)
+        which rounds (dy/L) to the nearest integer per component.
+        LazyTensor.floor() is unavailable on this KeOps build, and the
+        Python `%` operator is not defined between LazyTensors, so we use
+        the .round() form.
+        """
+        dy = y - x
+        if self.periodic:
+            shift = (dy / self._L).round()
+            dy = dy - self._L * shift
+        return dy
 
               
 
@@ -204,7 +229,8 @@ class apd_system:
         if self.Y is None:
             self.assemble_pixels()
         start=time.time()
-        D_ij = ((self.y - self.x) | self.a.matvecmult(self.y - self.x)) - self.w
+        dy = self._displacement(self.y, self.x)
+        D_ij = (dy | self.a.matvecmult(dy)) - self.w
         # Find which grain each pixel belongs to
         grain_indices = D_ij.argmin(dim=0,backend=backend).ravel() # grain_indices[i] is the grain index of the i-th voxel
         time_taken = time.time()-start
@@ -217,7 +243,37 @@ class apd_system:
             return color_by[grain_indices]#.reshape(self.pixel_params)
         else:
             return grain_indices#.reshape(self.pixel_params)
-    
+
+    def grain_of(self, points, backend="auto"):
+        """Return the grain index that owns each point in `points`.
+
+        Parameters
+        ----------
+        points : torch.Tensor of shape (M, D)
+            Query points, in the same coordinate frame as ``self.domain``.
+            When ``self.periodic`` is True, query points are wrapped to the
+            domain via the minimum-image distance to each seed.
+        backend : str
+            KeOps reduction backend (forwarded to argmin).
+
+        Returns
+        -------
+        torch.Tensor of shape (M,), dtype int64
+            For each row of ``points``, the grain index ``i`` minimising
+            ``(y - x_i) · A_i · (y - x_i) - w_i`` under the active metric.
+        """
+        from pykeops.torch import LazyTensor as _LazyTensor
+
+        pts = points.to(device=self.device, dtype=self.dt)
+        if pts.ndim != 2 or pts.shape[1] != self.D:
+            raise ValueError(
+                f"grain_of: expected (M, {self.D}), got {tuple(pts.shape)}"
+            )
+        y = _LazyTensor(pts.view(1, pts.shape[0], self.D))
+        dy = self._displacement(y, self.x)
+        D_ij = (dy | self.a.matvecmult(dy)) - self.w
+        return D_ij.argmin(dim=0, backend=backend).view(-1)
+
     def plot_apd(self, color_by = None):
         """
         Plot the APD (for now only in 2D). 
@@ -267,8 +323,9 @@ class apd_system:
         
         #if self.Y is None:
         #    self.assemble_pixels()
-        
-        D_ij = ((self.y - self.x) | self.a.matvecmult(self.y - self.x)) - self.w
+
+        dy = self._displacement(self.y, self.x)
+        D_ij = (dy | self.a.matvecmult(dy)) - self.w
         idx = D_ij.argmin(dim=0,backend=backend).view(-1)
         #A[idx] is designed to be determistic, so slow
         
@@ -289,9 +346,10 @@ class apd_system:
         """
         if self.Y is None:
             self.assemble_pixels()
-        
-        D_ij = ((self.y - self.x) | self.a.matvecmult(self.y - self.x)) - self.w
-        
+
+        dy = self._displacement(self.y, self.x)
+        D_ij = (dy | self.a.matvecmult(dy)) - self.w
+
         grain_indices = D_ij.argmin(dim=0, backend = backend).ravel()
         volumes = torch.bincount(grain_indices,self.PS,minlength=self.N)
         Dg = volumes - self.target_masses
@@ -319,8 +377,10 @@ class apd_system:
                        backend = "auto",
                              **kwargs):
         """
-        Find the set of weights W for which the APD generated by (X,As,W) is optimal with respect to target masses. 
+        Find the set of weights W for which the APD generated by (X,As,W) is optimal with respect to target masses.
         """
+        if self.Y is None:
+            self.assemble_pixels()
         if error_wrt_each_grain:
             vol_tol = (self.error_tolerance)*self.target_masses
             if verbose:
@@ -363,7 +423,8 @@ class apd_system:
         if not self.optimality:
             print("Find optimal W first!")
         else:
-            D_ij = ((self.y - self.x) | self.a.matvecmult(self.y - self.x)) - self.w
+            dy = self._displacement(self.y, self.x)
+            D_ij = (dy | self.a.matvecmult(dy)) - self.w
             grain_indices = D_ij.argmin(dim=0,backend=backend).ravel()
             new_X0 = torch.bincount(grain_indices, self.Y[:,0], minlength = self.N)
             new_X1 = torch.bincount(grain_indices, self.Y[:,1], minlength = self.N)
@@ -376,8 +437,16 @@ class apd_system:
             else:
                 self.X = torch.stack([new_X0/normalisation, new_X1/normalisation],dim=1)
 
+            if self.periodic:
+                # Centroids may sit outside [domain[:,0], domain[:,1]) when grains
+                # straddle the periodic seam — wrap them back in.
+                origin = self.domain[:, 0]
+                self.X = origin + torch.remainder(self.X - origin, self._L_tensor)
+
             if adjust_As:
                 YY_XX_new = self.Y - self.X[grain_indices]
+                if self.periodic:
+                    YY_XX_new = YY_XX_new - self._L_tensor * torch.round(YY_XX_new / self._L_tensor)
                 tensor_prod = torch.einsum('bc,bd->bcd', YY_XX_new, YY_XX_new)
                 a00 = torch.bincount(grain_indices, tensor_prod[:,0,0], minlength=self.N)
                 a01 = torch.bincount(grain_indices, tensor_prod[:,0,1], minlength=self.N)
