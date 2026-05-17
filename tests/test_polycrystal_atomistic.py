@@ -129,3 +129,30 @@ def test_generate_bcc_polycrystal_deterministic():
     b_run = generate_bcc_polycrystal(**kwargs)
     np.testing.assert_array_equal(a_run["positions"], b_run["positions"])
     np.testing.assert_array_equal(a_run["grain_ids"], b_run["grain_ids"])
+
+def test_write_lammps_data_roundtrip(tmp_path):
+    """Write a tiny polycrystal, read it back with ASE, compare."""
+    from ase.io import read as ase_read
+
+    from PyAPD.polycrystal_atomistic import generate_bcc_polycrystal, write_lammps_data
+
+    a = 2.856
+    result = generate_bcc_polycrystal(
+        a=a, n_atoms_target=250, n_grains=3,
+        ani_thres=0.0, lloyd_iters=0, seed=0, device="cpu",
+    )
+    out = tmp_path / "tiny.data"
+    write_lammps_data(
+        path=str(out),
+        positions=result["positions"],
+        box=result["box"],
+        atom_type=1,
+        mass=55.845,
+        title="BCC Fe tiny polycrystal test",
+    )
+    atoms = ase_read(str(out), format="lammps-data", style="atomic")
+    assert len(atoms) == len(result["positions"])
+    np.testing.assert_allclose(atoms.cell.lengths(), [result["box"]] * 3, atol=1e-6)
+    # All atoms in [0, L)
+    assert np.all(atoms.positions >= -1e-6)
+    assert np.all(atoms.positions < result["box"] + 1e-6)
