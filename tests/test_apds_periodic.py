@@ -53,3 +53,42 @@ def test_periodic_grain_wraps_across_seam():
     assert torch.all(labels[-1] == 0)
     # and the middle column (x ≈ 0.5) must be in grain 1
     assert torch.all(labels[M // 2] == 1)
+
+
+def test_grain_of_matches_assemble_apd_on_voxel_centres():
+    """Calling apd.grain_of() on the pixel centres must reproduce
+    assemble_apd()'s output exactly — same metric, same data, same result."""
+    L = 1.0
+    apd = apd_system(
+        N=5,
+        D=3,
+        domain=torch.tensor([[0.0, L], [0.0, L], [0.0, L]]),
+        periodic=True,
+        pixel_params=(16, 16, 16),
+        seed=42,
+    )
+    apd.find_optimal_W(verbose=False)
+    voxel_labels = apd.assemble_apd().cpu()
+    # apd.Y holds the voxel centres (filled by assemble_pixels via assemble_apd).
+    point_labels = apd.grain_of(apd.Y).cpu()
+    assert torch.equal(voxel_labels, point_labels)
+
+
+def test_grain_of_continuous_points():
+    """grain_of must accept arbitrary (M, 3) torch tensors in the box."""
+    L = 1.0
+    apd = apd_system(
+        N=4, D=3,
+        domain=torch.tensor([[0.0, L], [0.0, L], [0.0, L]]),
+        periodic=True, seed=7,
+    )
+    apd.find_optimal_W(verbose=False)
+    pts = torch.tensor([
+        [0.5, 0.5, 0.5],
+        [0.0, 0.0, 0.0],
+        [0.99, 0.01, 0.5],
+        [0.1, 0.9, 0.7],
+    ])
+    labels = apd.grain_of(pts)
+    assert labels.shape == (4,)
+    assert int(labels.min()) >= 0 and int(labels.max()) < 4
