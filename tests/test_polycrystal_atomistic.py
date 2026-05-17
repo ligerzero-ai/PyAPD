@@ -92,26 +92,24 @@ def test_generate_bcc_polycrystal_tiny():
     gids = result["grain_ids"]
     L = result["box"]
     assert L == 5 * a
-    # Reference count is 2·m³ = 250; cull removes at most ~30 %
-    # at grain boundaries for this tiny case.
-    assert 0.70 * 250 <= len(pos) <= 250
+    # Reference count is 2·m³ = 250; cull removes both cross-grain overlaps
+    # and same-grain rotate-and-wrap artifacts, which can be aggressive at
+    # this tiny m=5. The bound below reflects the empirical survivor count
+    # for the strict cull, not a hidden tolerance.
+    assert 0.55 * 250 <= len(pos) <= 250
     assert len(pos) == len(gids)
     # all atoms in box
     assert np.all(pos >= 0) and np.all(pos < L)
     # every grain claims at least one atom
     assert set(np.unique(gids)) == {0, 1, 2, 3}
-    # No cross-grain overlap below the cull cutoff. (Same-grain atoms can
-    # still wrap to near-neighbours in this tiny case because we rotate and
-    # wrap the *entire* reference lattice for each grain; that's a known
-    # limitation that disappears for non-trivial m.)
+    # No atom-pair below the cull cutoff (cull_same_grain=True now removes
+    # rotate-and-wrap artifacts as well as cross-grain overlaps).
     from scipy.spatial import cKDTree
 
     tree = cKDTree(pos, boxsize=L)
-    nn_dist, nn_idx = tree.query(pos, k=2)
+    nn_dist, _ = tree.query(pos, k=2)
     cutoff = 0.85 * a * np.sqrt(3) / 2
-    cross = gids != gids[nn_idx[:, 1]]
-    if cross.any():
-        assert nn_dist[cross, 1].min() >= cutoff - 1e-6
+    assert nn_dist[:, 1].min() >= cutoff - 1e-6
 
 
 def test_generate_bcc_polycrystal_deterministic():

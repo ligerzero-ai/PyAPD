@@ -61,6 +61,7 @@ def pbc_pair_cull(
     grain_ids: np.ndarray,
     cutoff: float,
     box: float,
+    cull_same_grain: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Remove one atom of every cross-grain pair within `cutoff` under PBC.
 
@@ -70,6 +71,10 @@ def pbc_pair_cull(
     grain_ids : (N,) int ndarray, one grain label per atom
     cutoff : float, max distance for an overlap (anything ≤ cutoff is a pair)
     box : float, cubic-box edge length (PBC applied per axis)
+    cull_same_grain : bool, default False
+        If True, all within-cutoff pairs are culled regardless of grain
+        membership. Use for rotate-and-wrap constructions where same-grain
+        near-overlaps are PBC-seam artifacts, not real lattice bonds.
 
     Returns
     -------
@@ -77,16 +82,21 @@ def pbc_pair_cull(
 
     Notes
     -----
-    Same-grain pairs are NEVER dropped (would corrupt the lattice).
-    Cross-grain pairs: the higher-index atom in each pair is dropped.
-    This is order-dependent but deterministic given the input order.
+    By default (cull_same_grain=False) same-grain pairs are NEVER dropped
+    (would corrupt a clean lattice). Set cull_same_grain=True when atoms
+    came from a rotate-and-wrap construction where same-grain near-overlaps
+    are geometric artifacts, not real lattice bonds.
     """
     tree = cKDTree(positions, boxsize=box)
     pairs = tree.query_pairs(r=cutoff, output_type="ndarray")
     if len(pairs) == 0:
         return positions, grain_ids
-    cross = grain_ids[pairs[:, 0]] != grain_ids[pairs[:, 1]]
-    drop = np.unique(pairs[cross, 1])
+    if cull_same_grain:
+        # Cull every within-cutoff pair regardless of grain.
+        drop = np.unique(pairs[:, 1])
+    else:
+        cross = grain_ids[pairs[:, 0]] != grain_ids[pairs[:, 1]]
+        drop = np.unique(pairs[cross, 1])
     keep_mask = np.ones(len(positions), dtype=bool)
     keep_mask[drop] = False
     return positions[keep_mask], grain_ids[keep_mask]
@@ -208,7 +218,8 @@ def generate_bcc_polycrystal(
     # 4. PBC pair-cull --------------------------------------------------------
     nn_bcc = a * math.sqrt(3.0) / 2.0
     positions, grain_ids = pbc_pair_cull(
-        positions, grain_ids, cutoff=cull_factor * nn_bcc, box=L
+        positions, grain_ids, cutoff=cull_factor * nn_bcc, box=L,
+        cull_same_grain=True,
     )
 
     return {
