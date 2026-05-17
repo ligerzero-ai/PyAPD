@@ -284,3 +284,62 @@ def write_lammps_data(
     lines.append("")
     with open(path, "w") as fh:
         fh.write("\n".join(lines))
+
+
+def _main(argv: list[str] | None = None) -> int:
+    import argparse
+    import time
+
+    parser = argparse.ArgumentParser(
+        prog="python -m PyAPD.polycrystal_atomistic",
+        description="Generate a periodic BCC polycrystal LAMMPS data file via APDs.",
+    )
+    parser.add_argument("--a", type=float, default=2.856, help="lattice parameter (Å)")
+    parser.add_argument("--n-atoms", type=int, default=350_000,
+                        help="approximate target atom count")
+    parser.add_argument("--n-grains", type=int, default=20)
+    parser.add_argument("--ani-thres", type=float, default=0.0,
+                        help="0 = equiaxed; >0 = elongated grains")
+    parser.add_argument("--lloyd", type=int, default=2, help="Lloyd iterations")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
+    parser.add_argument("--cull-factor", type=float, default=0.85)
+    parser.add_argument("--output", required=True, help="output LAMMPS data file path")
+    parser.add_argument("--element", default="Fe", help="element symbol for the title")
+    parser.add_argument("--mass", type=float, default=55.845)
+    args = parser.parse_args(argv)
+
+    t0 = time.time()
+    result = generate_bcc_polycrystal(
+        a=args.a,
+        n_atoms_target=args.n_atoms,
+        n_grains=args.n_grains,
+        ani_thres=args.ani_thres,
+        lloyd_iters=args.lloyd,
+        seed=args.seed,
+        device=args.device,
+        cull_factor=args.cull_factor,
+    )
+    elapsed = time.time() - t0
+
+    write_lammps_data(
+        path=args.output,
+        positions=result["positions"],
+        box=result["box"],
+        atom_type=1,
+        mass=args.mass,
+        title=f"BCC {args.element} polycrystal | a={args.a} | "
+              f"N={args.n_grains} grains | seed={args.seed}",
+    )
+
+    print(f"wrote {args.output}")
+    print(f"  box edge  : {result['box']:.4f} Å  (m={result['m']} unit cells per side)")
+    print(f"  N atoms   : {len(result['positions'])} (target {args.n_atoms})")
+    print(f"  grains    : {args.n_grains}")
+    print(f"  ani_thres : {args.ani_thres}")
+    print(f"  elapsed   : {elapsed:.1f} s")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())
