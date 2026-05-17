@@ -243,7 +243,37 @@ class apd_system:
             return color_by[grain_indices]#.reshape(self.pixel_params)
         else:
             return grain_indices#.reshape(self.pixel_params)
-    
+
+    def grain_of(self, points, backend="auto"):
+        """Return the grain index that owns each point in `points`.
+
+        Parameters
+        ----------
+        points : torch.Tensor of shape (M, D)
+            Query points, in the same coordinate frame as ``self.domain``.
+            When ``self.periodic`` is True, query points are wrapped to the
+            domain via the minimum-image distance to each seed.
+        backend : str
+            KeOps reduction backend (forwarded to argmin).
+
+        Returns
+        -------
+        torch.Tensor of shape (M,), dtype int64
+            For each row of ``points``, the grain index ``i`` minimising
+            ``(y - x_i) · A_i · (y - x_i) - w_i`` under the active metric.
+        """
+        from pykeops.torch import LazyTensor as _LazyTensor
+
+        pts = points.to(device=self.device, dtype=self.dt)
+        if pts.ndim != 2 or pts.shape[1] != self.D:
+            raise ValueError(
+                f"grain_of: expected (M, {self.D}), got {tuple(pts.shape)}"
+            )
+        y = _LazyTensor(pts.view(1, pts.shape[0], self.D))
+        dy = self._displacement(y, self.x)
+        D_ij = (dy | self.a.matvecmult(dy)) - self.w
+        return D_ij.argmin(dim=0, backend=backend).view(-1)
+
     def plot_apd(self, color_by = None):
         """
         Plot the APD (for now only in 2D). 
