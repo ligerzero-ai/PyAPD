@@ -46,3 +46,42 @@ def shoemake_uniform_so3(rng: np.random.Generator) -> np.ndarray:
         [    2 * (x * y + z * w), 1 - 2 * (x * x + z * z),     2 * (y * z - x * w)],
         [    2 * (x * z - y * w),     2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
     ])
+
+
+from scipy.spatial import cKDTree
+
+
+def pbc_pair_cull(
+    positions: np.ndarray,
+    grain_ids: np.ndarray,
+    cutoff: float,
+    box: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Remove one atom of every cross-grain pair within `cutoff` under PBC.
+
+    Parameters
+    ----------
+    positions : (N, 3) float ndarray in [0, box)
+    grain_ids : (N,) int ndarray, one grain label per atom
+    cutoff : float, max distance for an overlap (anything ≤ cutoff is a pair)
+    box : float, cubic-box edge length (PBC applied per axis)
+
+    Returns
+    -------
+    kept_positions, kept_grain_ids — atoms surviving the cull.
+
+    Notes
+    -----
+    Same-grain pairs are NEVER dropped (would corrupt the lattice).
+    Cross-grain pairs: the higher-index atom in each pair is dropped.
+    This is order-dependent but deterministic given the input order.
+    """
+    tree = cKDTree(positions, boxsize=box)
+    pairs = tree.query_pairs(r=cutoff, output_type="ndarray")
+    if len(pairs) == 0:
+        return positions, grain_ids
+    cross = grain_ids[pairs[:, 0]] != grain_ids[pairs[:, 1]]
+    drop = np.unique(pairs[cross, 1])
+    keep_mask = np.ones(len(positions), dtype=bool)
+    keep_mask[drop] = False
+    return positions[keep_mask], grain_ids[keep_mask]
