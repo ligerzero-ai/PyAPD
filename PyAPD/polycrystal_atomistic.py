@@ -197,15 +197,36 @@ def generate_bcc_polycrystal(
     rng = np.random.default_rng(seed)
     rotations = np.stack([shoemake_uniform_so3(rng) for _ in range(n_grains)])
 
-    # 3. Per-grain atom generation -------------------------------------------
-    base = bulk_bcc_positions(a, m)  # (2·m³, 3) reference lattice in [0, L)
+    # 3. Per-grain atom generation (space-filling) ---------------------------
+    # Each grain is filled by the lattice block that is the PREIMAGE of the box
+    # under that grain's rotation, rotated forward WITHOUT wrapping. Rotating a
+    # finite box-sized lattice about the seed and wrapping `% L` is NOT space-
+    # filling for a generic rotation: it produces seam planes through each grain
+    # with paired overlaps (later culled) AND matching gaps, leaving a void
+    # equal to the cull fraction (~17%) distributed through grain interiors. The
+    # preimage-block fill below is dense everywhere; only true cross-grain GB
+    # overlaps (and the unavoidable periodic-boundary seam) are then culled.
+    box_corners = np.array(
+        [[x, y, z] for x in (0.0, L) for y in (0.0, L) for z in (0.0, L)]
+    )
     chunks_pos = []
     chunks_gid = []
     for g in range(n_grains):
         X_g = seeds[g]
         R_g = rotations[g]
-        # Rotate the reference lattice about this grain's seed, then wrap.
-        rot = ((base - X_g) @ R_g.T + X_g) % L
+        # Inverse-rotate the 8 box corners to bound the lattice block to generate.
+        src = (box_corners - X_g) @ R_g + X_g
+        lo = np.floor(src.min(axis=0) / a).astype(int) - 2
+        hi = np.ceil(src.max(axis=0) / a).astype(int) + 2
+        ii, jj, kk = np.meshgrid(
+            *(np.arange(lo[d], hi[d] + 1) for d in range(3)), indexing="ij"
+        )
+        cor = (
+            np.stack([ii.ravel(), jj.ravel(), kk.ravel()], axis=1).astype(np.float64) * a
+        )
+        latt = np.concatenate([cor, cor + 0.5 * a], axis=0)  # BCC: corner + body
+        rot = (latt - X_g) @ R_g.T + X_g  # forward rotation about the seed, no wrap
+        rot = rot[np.all((rot >= 0.0) & (rot < L), axis=1)]  # keep in-box
         rot_t = torch.from_numpy(rot).to(device=apd.device, dtype=apd.dt)
         grain_id = apd.grain_of(rot_t).cpu().numpy()
         mask = grain_id == g
